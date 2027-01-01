@@ -1,157 +1,172 @@
 # FleetOps — Real-Time Device Operations Platform
 
-FleetOps is a production-minded, fault-tolerant real-time IoT device monitoring, rule evaluation, and incident operations platform built for the Appscrip Forward Deployed Engineer assignment.
+## 1. About FleetOps
 
-- **Frontend:** React 18 + Vite + Recharts + STOMP WebSocket (`@stomp/stompjs`)
-- **Backend:** Java 21 + Spring Boot 3.5.3 (modular monolith)
-- **Database:** MySQL 8 (strict relational DDL, unique constraints, composite indexes, transactions)
-- **Real-Time:** STOMP WebSocket (`/ws` + SockJS fallback `/ws-sockjs`) with automatic REST gap recovery (`/api/v1/sync`)
-- **Device Simulator:** Python 3.10+ (stdlib only) with durable SQLite offline buffering and reconnect replay
+FleetOps is a real-time device monitoring and incident management platform for distributed IoT fleets. Devices continuously emit telemetry, sometimes disconnect, and may send delayed bursts when they reconnect. FleetOps helps operators track device health, detect abnormal conditions automatically, manage incidents without duplicates, and recover cleanly from common failures.
 
 ---
 
-## Architecture Diagram
+## 2. Live Demo
 
-```mermaid
-flowchart LR
-    subgraph Devices["Python Device Simulator"]
-        S1["5 Virtual Devices"]
-        BUF["Durable SQLite Buffer\n(preserves eventId & timestamp)"]
-        S1 -->|"Offline / 429"| BUF
-        BUF -->|"Reconnect Batch Replay"| ING
-    end
+- **Frontend Dashboard:** https://fleet-ops-navy.vercel.app
+- **Backend API:** https://fleetops-hzus.onrender.com *(Health check: `/api/v1/health`)*
+- **GitHub Repository:** https://github.com/Anjali-kirunge/FleetOps
 
-    subgraph Backend["Spring Boot Modular Monolith (Java 21)"]
-        ING["EventController\nValidate + Idempotency + Backpressure"]
-        DB[("MySQL 8\ndevices, device_events, monitoring_rules,\nincidents, incident_events, rule_evaluations,\nnotification_logs, activity_logs")]
-        WK["EventProcessingWorker\nClaim + Retry + Backoff + DLQ"]
-        REC["RecoveryScheduler\nStale PROCESSING Lock Recovery"]
-        DHS["DeviceHealthScheduler\nOffline Detection + Offline Rules"]
-        RULE["RuleEvaluationService\nTraceable Rule Decisions"]
-        INC["IncidentService\nDB UNIQUE active_dedup_key"]
-        NOTIF["NotificationRetryScheduler\nTransactional Outbox + Retry"]
-        WS["STOMP Broker\n(/ws -> /topic/*)"]
-        SYNC["Sync & Ops Controllers\n(/api/v1/sync, /health, /ops)"]
-
-        ING -->|"202 Accepted (RECEIVED)"| DB
-        WK --> DB
-        WK --> RULE
-        REC --> DB
-        DHS --> DB
-        DHS --> INC
-        RULE --> DB
-        RULE --> INC
-        INC --> DB
-        NOTIF --> DB
-        WK --> WS
-        INC --> WS
-        DHS --> WS
-        SYNC --> DB
-    end
-
-    subgraph Frontend["React + Vite Dashboard"]
-        UI["Overview · Devices · Live Events\nIncidents · Rules · Operations"]
-        STOMP["STOMP Client\nAuto-reconnect + REST Gap Sync"]
-        UI <--> STOMP
-    end
-
-    S1 -->|"POST /api/v1/events"| ING
-    WS -->|"Live Push"| STOMP
-    STOMP -->|"Missed Updates"| SYNC
-    UI -->|"REST CRUD / Actions"| SYNC
-```
+> **Note:** The dashboard and backend are already deployed and live. The Python device simulator runs **separately on your computer** (for example, in Windows Command Prompt) to send live events to the deployed dashboard—it cannot be started directly from the dashboard UI. On the free hosting tier, the first backend request after inactivity may take 30–60 seconds to wake up.
 
 ---
 
-## Quick Start (Local Development)
+## 3. Key Features
+
+- **Device Monitoring:** Register, update, search, and delete devices while tracking `ONLINE`, `OFFLINE`, and `UNKNOWN` states.
+- **Live Events:** Stream incoming telemetry in real time over WebSocket with pause/resume, filters, and JSON payload inspection.
+- **Monitoring Rules:** Create, edit, enable/disable, and delete rules for temperature thresholds, offline duration, and specific event types.
+- **Incident Management:** Automatically create incidents when rules match, prevent duplicate active incidents, and transition through `OPEN`, `ACKNOWLEDGED`, and `RESOLVED`.
+- **Incident Investigation Timeline:** Inspect a chronological history built from real database records—device readings, delayed arrivals, rule evaluations, notification delivery/failures, acknowledgements, and resolutions.
+- **Rule Testing (What-if Simulator):** Test any rule against a sample event to preview `MATCH` or `NO MATCH`, severity, and expected action with zero database changes.
+- **Retries & Dead-Letter Queue (DLQ):** Failed events retry with exponential backoff before moving to the DLQ for inspection and manual replay.
+- **Operational Monitoring:** View system health, queue depth, notification delivery outbox, activity audit log, and built-in failure scenario controls.
+
+---
+
+## 4. Technology Stack
+
+- **Backend:** Java 21, Spring Boot 3.5, Spring Data JPA, WebSocket (STOMP)
+- **Frontend:** React 18, Vite, Recharts
+- **Database:** MySQL 8 / TiDB Cloud (TLS)
+- **Device Simulator:** Python 3.10+ (standard library) and SQLite (local offline buffer)
+
+---
+
+## 5. How to Explore the Application
+
+Open the [Live Dashboard](https://fleet-ops-navy.vercel.app) and confirm the top bar shows **`WS Live`**:
+
+- **Overview:** Summary cards, 12-minute event throughput and severity charts, live fleet status tiles, recent events, and operational insights.
+- **Devices:** Manage registered devices, inspect device details (recent events and rule traces), and send quick single test events from a device drawer.
+- **Live Events:** Watch events arrive without refreshing the page, filter by device/status/out-of-order, inspect JSON payloads, view rule evaluation traces, and retry failed events.
+- **Incidents:** Filter incidents by status or severity, acknowledge or resolve them with notes, and open any incident to view its **Investigation Timeline**, associated events, and notification logs.
+- **Rules:** Manage monitoring rules, toggle them on/off, and click **Test** on any rule to run a safe **What-if Simulation**.
+- **Operations:** Check backend/database/notification health, inspect the Dead-Letter Queue and notification outbox, trigger recovery/chaos tests, and review the activity audit log.
+
+---
+
+## 6. How to Run the Device Simulator
+
+The simulator requires Python 3.10+ and runs with **no extra package installs**.
+
+1. Open **Windows Command Prompt (`cmd`)**.
+2. Clone the repository (if you have not already) and move into the `simulator` folder:
+   ```cmd
+   git clone https://github.com/Anjali-kirunge/FleetOps.git
+   cd FleetOps\simulator
+   ```
+   *(If the project is already on your computer, run `cd /d C:\path\to\FleetOps\simulator`.)*
+
+3. Run any scenario against the deployed backend while keeping the dashboard open in your browser:
+
+   - **Normal telemetry (continuous):**
+     ```cmd
+     python simulator.py --url https://fleetops-hzus.onrender.com --mode normal --interval 2.5
+     ```
+     *Demonstrates:* Continuous readings across 5 virtual devices, live dashboard updates, and occasional threshold breaches that create incidents.
+
+   - **Temporary disconnection and replay:**
+     ```cmd
+     python simulator.py --url https://fleetops-hzus.onrender.com --mode disconnect
+     ```
+     *Demonstrates:* Devices buffering events locally in SQLite while offline, then reconnecting and replaying them with their original event IDs and timestamps.
+
+   - **High-volume event burst:**
+     ```cmd
+     python simulator.py --url https://fleetops-hzus.onrender.com --mode burst --burst-size 60
+     ```
+     *Demonstrates:* Batch ingestion, out-of-order timestamp flagging, and duplicate suppression.
+
+   - **Chaos scenario (all failure modes):**
+     ```cmd
+     python simulator.py --url https://fleetops-hzus.onrender.com --mode chaos
+     ```
+     *Demonstrates:* Overheat alert, duplicate delivery, out-of-order replay, invalid payload rejection (`400`), a failing event that retries and moves to the DLQ, and offline replay.
+
+4. **How to stop:** Press **`Ctrl+C`** in Command Prompt to stop `normal` mode gracefully. *(The `disconnect`, `burst`, and `chaos` modes exit automatically after finishing.)*
+
+---
+
+## 7. Local Setup
 
 ### Prerequisites
-- Java 21+ (compiled with `--release 21`, tested on JDK 25)
-- Maven 3.9+
-- MySQL 8.0 (or use Docker Compose, or `--spring.profiles.active=dev-h2` for instant zero-MySQL local evaluation)
-- Node.js 20+ & npm 10+
+- Java 21+ and Maven 3.9+
+- Node.js 20+ and npm
 - Python 3.10+
+- MySQL 8 (optional—you can use the in-memory `dev-h2` profile instead)
 
-### 1. Start Database (MySQL 8)
-Create a database or let Spring Boot auto-create it via `createDatabaseIfNotExist=true`:
-```bash
-# Default MySQL credentials (override via DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD)
-# Schema is automatically applied from backend/src/main/resources/schema.sql
-```
-
-### 2. Start Backend (Spring Boot)
-```bash
+### Run Backend
+```cmd
 cd backend
-# Default MySQL 8 profile:
-mvn spring-boot:run
-
-# Optional instant H2 (MySQL compatibility mode) profile if MySQL isn't running locally:
 mvn spring-boot:run -Dspring-boot.run.profiles=dev-h2
 ```
-Backend runs at `http://localhost:8080`. Health check: `GET http://localhost:8080/api/v1/health`.
+*(For MySQL 8 or TiDB Cloud, copy `backend/.env.example` to `backend/.env`, set your own values, and run with the `mysql` or `prod` profile.)*
 
-### 3. Start Frontend (React + Vite)
-```bash
+Backend runs at `http://localhost:8080`.
+
+### Run Frontend
+```cmd
 cd frontend
 npm install
 npm run dev
 ```
-Dashboard opens at `http://localhost:5173` (proxies `/api` and `/ws` to `http://localhost:8080`).
+Dashboard runs at `http://localhost:5173`.
 
-### 4. Run Python Device Simulator
-```bash
+### Run Simulator Locally
+```cmd
 cd simulator
-
-# Continuous multi-device telemetry:
-python simulator.py --mode normal --interval 2
-
-# Simulate temporary disconnection, local SQLite buffering & reconnect replay:
-python simulator.py --mode disconnect
-
-# High-volume event burst with duplicates & out-of-order timestamps:
-python simulator.py --mode burst --burst-size 60
-
-# Full chaos demo (duplicate, out-of-order, invalid 400, poison DLQ event, disconnect replay):
-python simulator.py --mode chaos
+python simulator.py --url http://localhost:8080 --mode normal --interval 2.5
 ```
 
 ---
 
-## Running Automated Tests
+## 8. Architecture and Reliability
 
-### Backend (Unit + Integration + MockMvc)
-```bash
-cd backend
-mvn test
-```
-Tests run against H2 in MySQL compatibility mode (`application-test.yml`) and verify:
-- Full end-to-end flow: device registration → event ingestion → rule evaluation → incident → notification outbox → acknowledge → resolve
-- Duplicate event idempotency (`200 OK`, zero double-processing)
-- Incident deduplication & multi-event association
-- Out-of-order replay detection (never regresses latest device telemetry)
-- Processing failure retry, exponential backoff, `DEAD_LETTER` transition, and manual replay
-- Stale `PROCESSING` lock recovery after simulated worker/backend restart
-- Notification gateway 503 outage, retry recovery, and zero incident loss
-- Bounded ingestion backpressure (`429 Too Many Requests` + `Retry-After`)
-- Offline duration detection & automatic reconnection
-- Rule evaluation trace explaining why an incident was or was not created
-- HTTP validation (`400 Bad Request` with structured field errors)
-
-### Python Simulator Tests
-```bash
-cd simulator
-python -m unittest -v test_simulator.py
+```text
+Python Simulator (SQLite buffer)
+        │  REST / Batch API
+        ▼
+Spring Boot Backend (Java 21) ──► MySQL 8 / TiDB Cloud
+  • Idempotent ingestion          (devices, events, rules, incidents,
+  • Async worker + retries + DLQ   incident_events, rule_evaluations,
+  • Offline health monitor         notification_logs, activity_logs)
+  • Rule evaluation & dedup
+  • Transactional notification outbox
+        │  STOMP WebSocket + REST /sync
+        ▼
+React + Vite Dashboard
 ```
 
-### Frontend Production Build
-```bash
-cd frontend
-npm run build
-```
+- **Event Processing:** Incoming events are saved with status `RECEIVED` and processed asynchronously (`RECEIVED` → `PROCESSING` → `PROCESSED`, or `FAILED` → `DEAD_LETTER`). Stuck `PROCESSING` records are recovered automatically on startup and periodically.
+- **Duplicate Handling:** Each event has a unique `event_id`. Re-sent events return `200 OK` with `duplicate: true` and are never double-processed.
+- **Delayed / Out-of-Order Events:** Events older than a device's latest timestamp are flagged as `out-of-order` and evaluated without overwriting newer device readings.
+- **Offline Buffering, Reconnection & Replay:** When disconnected (or throttled with `429`), the Python simulator saves events to a local SQLite database and replays them in batches upon reconnection with their original IDs and timestamps intact.
+- **Incident Detection & Deduplication:** Rules automatically open incidents when matched and associate repeated matching events with the same active incident instead of creating duplicates. Resolving an incident clears the active deduplication key so future breaches open a new incident.
 
 ---
 
-## Documentation
-- [API Reference](docs/API.md) — All REST endpoints, WebSocket STOMP topics, and sample payloads.
-- [Reliability, Guarantees & Limitations](docs/RELIABILITY.md) — Delivery guarantees, failure-recovery strategies, assumptions, and known limitations.
-- [Deployment Guide](docs/DEPLOYMENT.md) — Docker Compose, environment variables, and production hardening notes.
+## 9. Testing
+
+- **Backend unit, integration, and API tests:**
+  ```cmd
+  cd backend
+  mvn test
+  ```
+- **Python simulator unit tests:**
+  ```cmd
+  cd simulator
+  python -m unittest -v test_simulator.py
+  ```
+- **Frontend production build check:**
+  ```cmd
+  cd frontend
+  npm run build
+  ```
+
+For deeper reference, see [docs/API.md](docs/API.md), [docs/RELIABILITY.md](docs/RELIABILITY.md), and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
