@@ -1,0 +1,32 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:fleetops_test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    database-platform: org.hibernate.dialect.H2Dialect
+  sql:
+    init:
+      mode: never
+
+fleetops:
+  worker:
+    enabled: false
+    max-retries: 3
+    base-backoff-seconds: 0
+    stale-lock-seconds: 5
+  health-monitor:
+    enabled: false
+  notifications:
+    enabled: false
+    max-attempts: 3
+    base-backoff-seconds: 0
+  ingestion:
+    max-pending-events: 5
+    max-batch-size: 50
+    auto-register-devices: true
+  seed:
+    enabled: false

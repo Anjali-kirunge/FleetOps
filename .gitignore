@@ -1,0 +1,47 @@
+# Environment variables & secrets (NEVER commit real credentials or certs)
+.env
+.env.*
+!.env.example
+*.pem
+*.crt
+*.key
+*.jks
+*.p12
+*.truststore
+ca.pem
+
+# Java / Maven
+backend/target/
+backend/.mvn/timing.properties
+*.class
+*.jar
+*.war
+*.log
+
+# Node / Vite / React
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vercel/
+
+# Python simulator & local offline buffers
+simulator/__pycache__/
+simulator/*.pyc
+simulator/*.db
+simulator/*.db-journal
+simulator/*.db-wal
+simulator/*.db-shm
+simulator/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDEs & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
