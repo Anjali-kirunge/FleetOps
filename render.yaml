@@ -1,5 +1,5 @@
-# Render Blueprint for FleetOps Backend (Java 21 Spring Boot + Aiven MySQL)
-# Deploy only after approval. Fill in Aiven MySQL & Vercel URL values in Render Dashboard.
+# Render Blueprint for FleetOps Backend (Java 21 Spring Boot + TiDB Cloud Starter)
+# Fill in TiDB Cloud & Vercel URL values in Render Dashboard (never commit real credentials).
 services:
   - type: web
     name: fleetops-backend
@@ -15,7 +15,7 @@ services:
       - key: DB_HOST
         sync: false
       - key: DB_PORT
-        sync: false
+        value: "4000"
       - key: DB_NAME
         value: fleetops_db
       - key: DB_USER
@@ -23,7 +23,9 @@ services:
       - key: DB_PASSWORD
         sync: false
       - key: DB_SSL_MODE
-        value: REQUIRED
+        value: VERIFY_IDENTITY
+      - key: DB_CREATE_IF_NOT_EXISTS
+        value: "true"
       - key: CORS_ALLOWED_ORIGINS
         sync: false
       - key: SEED_ENABLED
