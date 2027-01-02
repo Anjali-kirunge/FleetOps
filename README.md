@@ -24,23 +24,34 @@ FleetOps is a real-time device monitoring and incident management platform for d
 
 ## 3. Key Features
 
-- **Device Monitoring:** Register, update, search, and delete devices while tracking `ONLINE`, `OFFLINE`, and `UNKNOWN` states.
-- **Live Events:** Stream incoming telemetry in real time over WebSocket with pause/resume, filters, and JSON payload inspection.
-- **Monitoring Rules:** Create, edit, enable/disable, and delete rules for temperature thresholds, offline duration, and specific event types.
-- **Incident Management:** Automatically create incidents when rules match, prevent duplicate active incidents, and transition through `OPEN`, `ACKNOWLEDGED`, and `RESOLVED`.
-- **Incident Investigation Timeline:** Inspect a chronological history built from real database records—device readings, delayed arrivals, rule evaluations, notification delivery/failures, acknowledgements, and resolutions.
-- **Rule Testing (What-if Simulator):** Test any rule against a sample event to preview `MATCH` or `NO MATCH`, severity, and expected action with zero database changes.
-- **Retries & Dead-Letter Queue (DLQ):** Failed events retry with exponential backoff before moving to the DLQ for inspection and manual replay.
-- **Operational Monitoring:** View system health, queue depth, notification delivery outbox, activity audit log, and built-in failure scenario controls.
+- **Device & Event Ingestion:** Register, update, search, and delete devices while tracking `ONLINE`, `OFFLINE`, and `UNKNOWN` states. Ingest single (`POST /api/v1/events`) or batch (`POST /api/v1/events/batch`) telemetry with `eventId`, source, timestamp, event type, and JSON payload—handling duplicates (`200`), invalid payloads (`400`), out-of-order arrivals, and capacity backpressure (`429` with `Retry-After: 5`).
+- **Live Events & Reconnect Recovery:** Stream incoming telemetry in real time over STOMP WebSocket with pause/resume, filters, and JSON payload inspection. Reconnecting clients automatically backfill missed updates via `GET /api/v1/sync?since=...`.
+- **Monitoring Rules:** Create, edit, enable/disable, and delete rules for `TEMPERATURE_THRESHOLD`, `DEVICE_OFFLINE_DURATION`, and `EVENT_TYPE_MATCH` conditions.
+- **Incident Management & Deduplication:** Automatically create incidents when rules match, deduplicate active breaches (`OPEN` / `ACKNOWLEDGED`) using a database unique key (`active_dedup_key`), suppress rapid post-resolution flapping with `dedupWindowSeconds`, and transition through `OPEN`, `ACKNOWLEDGED`, and `RESOLVED`.
+- **Incident Investigation Timeline:** Inspect a chronological history built from real database records—device readings, out-of-order flags, rule evaluation traces (`why` an incident was or was not created), simulated notification delivery/failures, acknowledgements, and resolutions.
+- **Rule Testing (What-if Simulator):** Evaluate any rule against a sample event to preview `MATCH` or `NO MATCH`, severity, and expected action (including cooldown warnings) with zero database writes.
+- **Simulated Notifications, Retries & DLQ:** Incident creation writes a simulated notification row to a transactional outbox (`notification_logs`) inside the same DB transaction. Both failed events and failed notifications retry with exponential backoff before moving to the Dead-Letter Queue (DLQ) for inspection and manual replay (no external email or webhook services required).
+- **Operational Monitoring:** Structured logs with `X-Trace-Id` correlation, `/api/v1/health` checks, queue depth visibility, activity audit log, and fault-injection controls to simulate processing failures, latency, and notification outages.
 
 ---
 
 ## 4. Technology Stack
 
-- **Backend:** Java 21, Spring Boot 3.5, Spring Data JPA, WebSocket (STOMP)
-- **Frontend:** React 18, Vite, Recharts
-- **Database:** MySQL 8 / TiDB Cloud (TLS)
-- **Device Simulator:** Python 3.10+ (standard library) and SQLite (local offline buffer)
+- **Backend:** Java 21, Spring Boot 3.5.3, Spring Data JPA, WebSocket (STOMP)
+- **Frontend:** React 18, Vite 6, `@stomp/stompjs`, Recharts, Lucide Icons
+- **Database:** MySQL 8 (local / Docker) or TiDB Cloud Starter (production, TLS 1.2/1.3); H2 (MySQL mode) for `dev-h2` & tests
+- **Device Simulator:** Python 3.10+ (standard library only) with SQLite local offline buffer
+
+**Project Structure:**
+```text
+FleetOps/
+├── backend/       # Spring Boot modular monolith (controller, service, repository, entity, dto, scheduler, config, websocket, exception)
+├── frontend/      # React + Vite dashboard (6 views, STOMP client + REST /sync backfill)
+├── simulator/     # Python multi-device simulator (simulator.py, buffer_store.py, test_simulator.py)
+├── docs/          # ARCHITECTURE.md, API.md, RELIABILITY.md, DEPLOYMENT.md
+├── docker-compose.yml
+└── render.yaml
+```
 
 ---
 
@@ -81,7 +92,7 @@ The simulator requires Python 3.10+ and runs with **no extra package installs**.
      ```cmd
      python simulator.py --url https://fleetops-hzus.onrender.com --mode disconnect
      ```
-     *Demonstrates:* Devices buffering events locally in SQLite while offline, then reconnecting and replaying them with their original event IDs and timestamps.
+     *Demonstrates:* Devices buffering events persistently in SQLite (`buffer_store.py`) while offline, surviving restarts, then reconnecting and replaying them in FIFO batches via `/api/v1/events/batch` with original event IDs and timestamps preserved.
 
    - **High-volume event burst:**
      ```cmd
@@ -107,7 +118,15 @@ The simulator requires Python 3.10+ and runs with **no extra package installs**.
 - Python 3.10+
 - MySQL 8 (optional—you can use the in-memory `dev-h2` profile instead)
 
-### Run Backend
+### Option A: Docker Compose (Full Stack + MySQL 8)
+```cmd
+docker compose up --build -d
+```
+- Frontend: `http://localhost:5173` · Backend API: `http://localhost:8080/api/v1` · Health: `http://localhost:8080/api/v1/health` · MySQL: `localhost:3306`
+
+### Option B: Run Services Manually
+
+#### Run Backend
 ```cmd
 cd backend
 mvn spring-boot:run -Dspring-boot.run.profiles=dev-h2
@@ -116,7 +135,7 @@ mvn spring-boot:run -Dspring-boot.run.profiles=dev-h2
 
 Backend runs at `http://localhost:8080`.
 
-### Run Frontend
+#### Run Frontend
 ```cmd
 cd frontend
 npm install
@@ -124,7 +143,7 @@ npm run dev
 ```
 Dashboard runs at `http://localhost:5173`.
 
-### Run Simulator Locally
+#### Run Simulator Locally
 ```cmd
 cd simulator
 python simulator.py --url http://localhost:8080 --mode normal --interval 2.5
@@ -135,44 +154,58 @@ python simulator.py --url http://localhost:8080 --mode normal --interval 2.5
 ## 8. Architecture and Reliability
 
 ```text
-Python Simulator (SQLite buffer)
-        │  REST / Batch API
+Python Device Simulator (5 virtual devices + SQLite buffer)
+        │  HTTPS JSON: POST /api/v1/events & /events/batch
         ▼
-Spring Boot Backend (Java 21) ──► MySQL 8 / TiDB Cloud
-  • Idempotent ingestion          (devices, events, rules, incidents,
-  • Async worker + retries + DLQ   incident_events, rule_evaluations,
-  • Offline health monitor         notification_logs, activity_logs)
-  • Rule evaluation & dedup
-  • Transactional notification outbox
-        │  STOMP WebSocket + REST /sync
+Spring Boot Backend (Java 21 · Modular Monolith) ──► MySQL 8 / TiDB Cloud
+  • Validation, idempotency (UNIQUE event_id)         8 tables: devices, device_events,
+    & 429 backpressure (max pending = 2000)           monitoring_rules, incidents,
+  • Async worker + retries + DLQ + stale recovery     incident_events, rule_evaluations,
+  • Device health scheduler (offline detection)       notification_logs, activity_logs
+  • Rule evaluation & incident dedup + cooldown
+  • Simulated notification outbox + retry + DLQ
+        │  WSS STOMP (/ws -> /topic/*) + REST Gap Recovery (GET /api/v1/sync?since=...)
         ▼
-React + Vite Dashboard
+React 18 + Vite Dashboard (Vercel)
 ```
 
-- **Event Processing:** Incoming events are saved with status `RECEIVED` and processed asynchronously (`RECEIVED` → `PROCESSING` → `PROCESSED`, or `FAILED` → `DEAD_LETTER`). Stuck `PROCESSING` records are recovered automatically on startup and periodically.
-- **Duplicate Handling:** Each event has a unique `event_id`. Re-sent events return `200 OK` with `duplicate: true` and are never double-processed.
-- **Delayed / Out-of-Order Events:** Events older than a device's latest timestamp are flagged as `out-of-order` and evaluated without overwriting newer device readings.
-- **Offline Buffering, Reconnection & Replay:** When disconnected (or throttled with `429`), the Python simulator saves events to a local SQLite database and replays them in batches upon reconnection with their original IDs and timestamps intact.
-- **Incident Detection & Deduplication:** Rules automatically open incidents when matched and associate repeated matching events with the same active incident instead of creating duplicates. Resolving an incident clears the active deduplication key so future breaches open a new incident.
+### Workflow & Failure Handling
+- **Event Lifecycle:** Accepted events persist as `RECEIVED` (`202 Accepted`) before async processing: `RECEIVED → PROCESSING → PROCESSED`, or `FAILED` (exponential backoff up to 3 retries) → `DEAD_LETTER` for manual replay. On startup and every 15s, `RecoveryScheduler` resets stale `PROCESSING` locks back to `RECEIVED`.
+- **Duplicates & Validation:** `UNIQUE(event_id)` guarantees idempotent ingestion—re-sent events return `200 OK` with `duplicate: true` and are never double-processed. Invalid payloads return `400 Bad Request` with structured field details.
+- **Delayed / Out-of-Order Events:** Events older than `device.last_event_at` are flagged `is_out_of_order = true`, stored, and evaluated against rules without overwriting newer device readings or timestamps.
+- **Disconnection, Burst & Backpressure:** When unreachable or throttled (`429 Too Many Requests` with `Retry-After: 5`), the simulator stores events in SQLite (`buffer_store.py`) and replays them in batches upon reconnection with original `eventId` and ISO-8601 `timestamp` intact.
+- **Rules, Incidents & Cooldown:** Matching rules open incidents and associate repeated breaches with the active incident via `UNIQUE(active_dedup_key)`. Resolving clears the active key; `dedupWindowSeconds` suppresses rapid post-resolution flapping and logs `INCIDENT_COOLDOWN_SUPPRESSED`. Every decision is recorded in `rule_evaluations` so operators can trace why an incident was or was not created.
+- **Simulated Notifications:** Incident creation enqueues a `PENDING` row in `notification_logs` in the same DB transaction. A background scheduler simulates delivery with structured logs, retries transient outages with exponential backoff (capped at 120s), and moves exhausted entries to `DEAD_LETTER`—downstream failures never drop or roll back incidents.
+
+### Key Endpoints & Real-Time Channels
+- **REST Base Path:** `/api/v1` (every response includes `X-Trace-Id` for log correlation)
+  - Devices: `GET/POST /devices`, `GET /devices/{id}/overview`, `PUT/DELETE /devices/{id}`
+  - Events: `POST /events`, `POST /events/batch`, `GET /events/{id}/evaluations`, `GET /events/failed`, `POST /events/{id}/retry`
+  - Rules: `GET/POST /rules`, `PATCH /rules/{id}/toggle`, `POST /rules/simulate` *(read-only)*
+  - Incidents: `GET /incidents`, `GET /incidents/{id}/timeline`, `POST /incidents/{id}/acknowledge`, `POST /incidents/{id}/resolve`
+  - Operations: `GET /health`, `GET /dashboard/summary`, `GET /sync?since=<ISO-8601>`, `GET /notifications`, `POST /notifications/{id}/retry`, `/ops/faults/*`
+- **WebSocket (STOMP):** Native endpoint `/ws` (SockJS fallback `/ws-sockjs`) broadcasting `/topic/devices`, `/topic/events`, `/topic/incidents`, `/topic/activity`, and `/topic/metrics`. On reconnect, the dashboard automatically calls `GET /api/v1/sync?since=...` to recover missed updates.
 
 ---
 
 ## 9. Testing
 
-- **Backend unit, integration, and API tests:**
+- **Backend unit, integration, and API tests (17/17 passing):**
   ```cmd
   cd backend
   mvn test
   ```
-- **Python simulator unit tests:**
+  *Covers:* ingestion validation, duplicate suppression, out-of-order handling, backpressure (`429`), worker retry & DLQ, stale-lock recovery, incident deduplication & post-resolution cooldown (`dedupWindowSeconds`), simulated notification outbox outage/retry/DLQ, read-only rule simulation, and incident timeline reconstruction.
+- **Python simulator unit tests (3/3 passing):**
   ```cmd
   cd simulator
   python -m unittest -v test_simulator.py
   ```
+  *Covers:* SQLite persistence across restarts, ID/timestamp preservation on reconnect replay, and `429` buffering.
 - **Frontend production build check:**
   ```cmd
   cd frontend
   npm run build
   ```
 
-For deeper reference, see [docs/API.md](docs/API.md), [docs/RELIABILITY.md](docs/RELIABILITY.md), and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+**Deployment:** Production runs across **Vercel** (frontend, `frontend/vercel.json`), **Render** (Dockerized Spring Boot backend, `render.yaml` & `backend/Dockerfile`), and **TiDB Cloud Starter** (MySQL-compatible TLS database `fleetops_db`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/API.md](docs/API.md), [docs/RELIABILITY.md](docs/RELIABILITY.md), and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for trade-offs, full API contracts, monitoring thresholds, and scaling notes.
