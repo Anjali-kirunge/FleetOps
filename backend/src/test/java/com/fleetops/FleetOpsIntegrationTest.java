@@ -495,4 +495,48 @@ class FleetOpsIntegrationTest {
         assertEquals(notifsBefore, notificationLogRepository.count());
         assertEquals(activityBefore, activityLogRepository.count());
     }
+
+    @Test
+    @DisplayName("dedupWindowSeconds suppresses incident re-creation during post-resolution cooldown and resumes after expiry")
+    void postResolutionCooldownSuppressesAndExpires() {
+        deviceService.create(new CreateDeviceRequest("dev-cd", "Cooldown Device", "TEMP_SENSOR", null, null, 30, null));
+        var rule = ruleService.create(new RuleRequest(
+                "Cooldown Temp > 50C", null, RuleType.TEMPERATURE_THRESHOLD, Severity.HIGH, true,
+                "dev-cd", null, 50.0, ComparisonOperator.GT, null, null, null, 300));
+
+        // 1. First breach creates incident #1
+        ingestionService.ingestSingle(new IngestEventRequest(
+                "cd-1", "dev-cd", "TEMPERATURE_READING", "sim", Instant.now(), Map.of("temperature", 75.0)));
+        processingService.processPendingBatch();
+        assertEquals(1, incidentRepository.count());
+        Incident first = incidentRepository.findAll().get(0);
+
+        // 2. Resolve incident #1 -> cooldown window (300s) starts now
+        incidentService.resolve(first.getId(), new IncidentActionRequest("ops", "Mitigated"));
+
+        // 3. Repeat breach inside cooldown -> MUST suppress new incident & record INCIDENT_COOLDOWN_SUPPRESSED trace
+        var evDuringCooldown = ingestionService.ingestSingle(new IngestEventRequest(
+                "cd-2", "dev-cd", "TEMPERATURE_READING", "sim", Instant.now(), Map.of("temperature", 80.0)));
+        processingService.processPendingBatch();
+        assertEquals(1, incidentRepository.count(), "No new incident should be created during cooldown");
+        var traces = ruleEvaluationRepository.findByEventId(evDuringCooldown.id());
+        assertEquals(1, traces.size());
+        assertEquals(RuleAction.INCIDENT_COOLDOWN_SUPPRESSED, traces.get(0).getActionTaken());
+        assertTrue(traces.get(0).getReason().contains("cooldown"));
+
+        // Simulate mode also warns about cooldown without DB writes
+        var simCd = ruleEvaluationService.simulateRule(new com.fleetops.dto.RuleDtos.RuleSimulationRequest(
+                rule.id(), "dev-cd", null, "TEMPERATURE_READING", Instant.now(), null, Map.of("temperature", 80.0)));
+        assertEquals("WOULD_SUPPRESS_BY_COOLDOWN", simCd.expectedAction());
+
+        // 4. Backdate resolvedAt past 300s cooldown -> next breach MUST open incident #2
+        first = incidentRepository.findById(first.getId()).orElseThrow();
+        first.setResolvedAt(Instant.now().minusSeconds(360));
+        incidentRepository.saveAndFlush(first);
+
+        ingestionService.ingestSingle(new IngestEventRequest(
+                "cd-3", "dev-cd", "TEMPERATURE_READING", "sim", Instant.now(), Map.of("temperature", 82.0)));
+        processingService.processPendingBatch();
+        assertEquals(2, incidentRepository.count(), "New incident must be created after cooldown expires");
+    }
 }

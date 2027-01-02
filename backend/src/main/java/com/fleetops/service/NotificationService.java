@@ -133,9 +133,11 @@ public class NotificationService {
                 activityLogService.record("NOTIFICATION", String.valueOf(entry.getId()), "NOTIFICATION_DEAD_LETTER", "SYSTEM",
                         "Notification for incident #" + entry.getIncident().getId() + " moved to DEAD_LETTER after " + entry.getAttemptCount() + " attempts", null);
             } else {
-                long delaySeconds = (long) (properties.getNotifications().getBaseBackoffSeconds() * Math.pow(2, entry.getAttemptCount() - 1));
+                long delaySeconds = Math.min(
+                        (long) (properties.getNotifications().getBaseBackoffSeconds() * Math.pow(2, entry.getAttemptCount() - 1)),
+                        120L);
                 entry.setStatus(NotificationStatus.FAILED);
-                entry.setNextRetryAt(Instant.now().plusSeconds(Math.min(delaySeconds, 120)));
+                entry.setNextRetryAt(Instant.now().plusSeconds(delaySeconds));
                 log.warn("Notification delivery failed id={} attempt={}/{}, retry in {}s: {}",
                         entry.getId(), entry.getAttemptCount(), entry.getMaxAttempts(), delaySeconds, ex.getMessage());
             }

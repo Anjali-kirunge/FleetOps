@@ -48,6 +48,7 @@ You can either use the root Blueprint [`render.yaml`](../render.yaml) or create 
 | `WORKER_ID` | `render-worker-1` |
 | `DB_POOL_MAX` | `10` (optional) |
 | `DB_POOL_MIN` | `2` (optional) |
+| `NOTIFICATION_MODE` | `simulated` (keeps simulated transactional outbox, retry/backoff, and DLQ — no SMTP/webhook credentials required) |
 
 ---
 
@@ -97,9 +98,46 @@ For local non-Docker MySQL runs, copy `backend/.env.example` to set `DB_HOST`, `
 
 ---
 
+## 6. Monitoring, Alerting & Observability
+
+### Key Signals to Monitor
+- **Service & DB Health:** Poll `GET /api/v1/health` every 30s (expects HTTP `200`, `status: UP`, `database: UP`).
+- **Queue Saturation:** Track `pendingQueueDepth / maxPendingCapacity` and `processingCount` from `/api/v1/health` (and the Operations dashboard).
+- **Failure Queues:** Track `deadLetterCount` (event DLQ) and `failedNotifications` (notification outbox failures).
+- **Structured Logs:** Correlate requests across services via the `X-Trace-Id` response header and MDC `[req=<traceId>]` log field; forward stdout/stderr from Render to a log aggregator (Better Stack, Datadog, or Grafana Loki).
+
+### Recommended Alerting Thresholds
+
+| Condition | Severity | Action |
+|---|---|---|
+| `/api/v1/health` returns non-200 or `database: DOWN` for > 2 min | **Critical** | Page on-call; check TiDB Cloud status & Hikari pool connectivity |
+| `pendingQueueDepth` > 75% of `maxPendingCapacity` for > 5 min | **High** | Scale workers / increase processing batch size or investigate slow rule evaluations |
+| `deadLetterCount` > 0 (increasing) | **High** | Inspect `GET /api/v1/events/failed` for poison payloads or schema regressions; replay after fix |
+| `failedNotifications` > 0 or `notificationServiceStatus: UNAVAILABLE` | **Medium** | Inspect notification outbox logs and fault-injection state; outbox keeps retrying with exponential backoff |
+| `HTTP 429` ingestion spike | **High** | Backpressure is active; ensure devices buffer locally and scale ingestion/worker capacity |
+
+---
+
+## 7. Horizontal Scaling Roadmap (Real Client Production)
+
+1. **Stage 1 — Current Production (up to ~1k devices / ~100–300 evt/s):**
+   - Single Spring Boot Docker service on Render (paid always-on plan to eliminate free-tier cold starts) + TiDB Cloud Starter + Vercel CDN.
+   - Add a `retention` job to archive or purge `device_events` and `rule_evaluations` older than 30–90 days.
+2. **Stage 2 — Multi-Replica Backend (~1k–10k devices):**
+   - Run **2+ stateless API/worker replicas** behind Render's load balancer with unique `WORKER_ID` per instance.
+   - Update `EventProcessingWorker` row claiming to `SELECT ... FOR UPDATE SKIP LOCKED` (supported by MySQL 8 and TiDB) to avoid lock contention across workers.
+   - Replace Spring's in-memory STOMP broker with an external **RabbitMQ/ActiveMQ STOMP relay** or **Redis pub/sub fan-out** so WebSocket clients on any replica receive every event.
+   - Pin HikariCP pool size per replica (`max_pool * replicas < DB connection limit`).
+3. **Stage 3 — High-Throughput Streaming (>10k devices / >5k evt/s):**
+   - Introduce **Apache Kafka** (or Redpanda / AWS Kinesis) between the ingestion API and worker fleet, partitioned by `deviceKey` to preserve per-device ordering while scaling consumers independently.
+   - Consider MQTT broker ingestion (EMQX/AWS IoT Core) bridging into Kafka for constrained edge devices.
+   - Add **TiDB Dedicated** (or MySQL read replicas) to offload dashboard/analytics queries from the hot ingestion path.
+
+---
+
 ## Production Hardening Checklist
 1. Never commit `.env` files, passwords, API keys, or SSL certificates.
 2. Enforce TLS (`https://` / `wss://`) — provided by default on Render and Vercel.
 3. Add device authentication (API keys / mTLS) and operator RBAC (JWT/OIDC) before exposing to untrusted public traffic.
-4. Monitor `GET /api/v1/health`, `deadLetterCount`, and `pendingQueueDepth`.
-5. Replace the in-memory STOMP broker with an external STOMP relay (RabbitMQ/ActiveMQ/Redis) before scaling Render to multiple replicas.
+4. Keep `NOTIFICATION_MODE=simulated` unless a production notification transport is explicitly introduced later, and monitor outbox/DLQ counters.
+5. Upgrade from Render Free tier to an always-on instance before SLA-backed client traffic to avoid cold starts.

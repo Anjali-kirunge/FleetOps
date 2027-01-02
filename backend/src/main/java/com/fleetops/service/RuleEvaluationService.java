@@ -103,13 +103,17 @@ public class RuleEvaluationService {
                     IncidentService.IncidentUpsertResult res = incidentService.recordTrigger(
                             device, rule, event, title, desc,
                             String.format("Temp %.2f°C %s %.2f°C", temp, symbol(op), threshold));
-                    saveTrace(event, device, rule, true,
-                            res.created() ? RuleAction.INCIDENT_CREATED : RuleAction.INCIDENT_DEDUPLICATED,
-                            res.created()
-                                    ? String.format("Matched %.2f°C %s %.2f°C -> Created incident #%d.", temp, symbol(op), threshold, res.incident().getId())
+                    RuleAction action = res.created()
+                            ? RuleAction.INCIDENT_CREATED
+                            : (res.suppressedByCooldown() ? RuleAction.INCIDENT_COOLDOWN_SUPPRESSED : RuleAction.INCIDENT_DEDUPLICATED);
+                    String traceReason = res.created()
+                            ? String.format("Matched %.2f°C %s %.2f°C -> Created incident #%d.", temp, symbol(op), threshold, res.incident().getId())
+                            : (res.suppressedByCooldown()
+                                    ? String.format("Matched %.2f°C %s %.2f°C -> Suppressed by post-resolution cooldown (%ds remaining of %ds dedupWindowSeconds since incident #%d resolved).",
+                                    temp, symbol(op), threshold, res.cooldownRemainingSeconds(), rule.getDedupWindowSeconds(), res.incident().getId())
                                     : String.format("Matched %.2f°C %s %.2f°C -> Deduplicated into active incident #%d (trigger #%d).",
-                                    temp, symbol(op), threshold, res.incident().getId(), res.incident().getTriggerCount()),
-                            res.incident());
+                                    temp, symbol(op), threshold, res.incident().getId(), res.incident().getTriggerCount()));
+                    saveTrace(event, device, rule, true, action, traceReason, res.incident());
                 } else if (rule.getRuleType() == RuleType.EVENT_TYPE_MATCH) {
                     String title = String.format("%s detected on %s", event.getEventType(), device.getDeviceKey());
                     String desc = String.format("Rule '%s' matched event %s of type '%s'%s.",
@@ -118,13 +122,17 @@ public class RuleEvaluationService {
                     IncidentService.IncidentUpsertResult res = incidentService.recordTrigger(
                             device, rule, event, title, desc,
                             "Event type matched: " + event.getEventType());
-                    saveTrace(event, device, rule, true,
-                            res.created() ? RuleAction.INCIDENT_CREATED : RuleAction.INCIDENT_DEDUPLICATED,
-                            res.created()
-                                    ? String.format("Event type '%s' matched -> Created incident #%d.", event.getEventType(), res.incident().getId())
+                    RuleAction action = res.created()
+                            ? RuleAction.INCIDENT_CREATED
+                            : (res.suppressedByCooldown() ? RuleAction.INCIDENT_COOLDOWN_SUPPRESSED : RuleAction.INCIDENT_DEDUPLICATED);
+                    String traceReason = res.created()
+                            ? String.format("Event type '%s' matched -> Created incident #%d.", event.getEventType(), res.incident().getId())
+                            : (res.suppressedByCooldown()
+                                    ? String.format("Event type '%s' matched -> Suppressed by post-resolution cooldown (%ds remaining of %ds dedupWindowSeconds since incident #%d resolved).",
+                                    event.getEventType(), res.cooldownRemainingSeconds(), rule.getDedupWindowSeconds(), res.incident().getId())
                                     : String.format("Event type '%s' matched -> Deduplicated into active incident #%d (trigger #%d).",
-                                    event.getEventType(), res.incident().getId(), res.incident().getTriggerCount()),
-                            res.incident());
+                                    event.getEventType(), res.incident().getId(), res.incident().getTriggerCount()));
+                    saveTrace(event, device, rule, true, action, traceReason, res.incident());
                 }
             } catch (Exception ex) {
                 log.error("Rule evaluation error rule={} event={}", rule.getName(), event.getEventId(), ex);
@@ -230,8 +238,30 @@ public class RuleEvaluationService {
             reason = reason + String.format(" Active incident #%d already exists for (%s, %s); event would attach to it instead of creating a duplicate.",
                     activeIncidentId, deviceKey, rule.getName());
         } else {
-            expectedAction = "CREATE_INCIDENT";
-            reason = reason + String.format(" Would open a new %s incident and enqueue a notification.", rule.getSeverity());
+            // Check post-resolution cooldown (read-only)
+            Optional<Device> devOpt = deviceRepository.findByDeviceKey(deviceKey);
+            long cooldownRemaining = 0L;
+            Long resolvedId = null;
+            if (devOpt.isPresent() && rule.getDedupWindowSeconds() > 0) {
+                Optional<Incident> lastRes = incidentRepository
+                        .findTopByDeviceIdAndRuleIdAndStatusOrderByResolvedAtDesc(
+                                devOpt.get().getId(), rule.getId(), IncidentStatus.RESOLVED);
+                if (lastRes.isPresent() && lastRes.get().getResolvedAt() != null) {
+                    Instant until = lastRes.get().getResolvedAt().plusSeconds(rule.getDedupWindowSeconds());
+                    if (Instant.now().isBefore(until)) {
+                        cooldownRemaining = Math.max(1L, Duration.between(Instant.now(), until).getSeconds());
+                        resolvedId = lastRes.get().getId();
+                    }
+                }
+            }
+            if (cooldownRemaining > 0) {
+                expectedAction = "WOULD_SUPPRESS_BY_COOLDOWN";
+                reason = reason + String.format(" Incident #%d was recently resolved; post-resolution cooldown would suppress re-creation for %ds more.",
+                        resolvedId, cooldownRemaining);
+            } else {
+                expectedAction = "CREATE_INCIDENT";
+                reason = reason + String.format(" Would open a new %s incident and enqueue a notification.", rule.getSeverity());
+            }
         }
 
         return new RuleSimulationResponse(

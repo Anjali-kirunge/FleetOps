@@ -59,11 +59,12 @@ public class IncidentService {
         this.objectMapper = objectMapper;
     }
 
-    public record IncidentUpsertResult(Incident incident, boolean created) {}
+    public record IncidentUpsertResult(Incident incident, boolean created, boolean suppressedByCooldown, long cooldownRemainingSeconds) {}
 
     /**
-     * Creates a new active incident or deduplicates into an existing OPEN/ACKNOWLEDGED incident
-     * for the same (device, rule) pair. Backed by DB UNIQUE constraint on active_dedup_key.
+     * Creates a new active incident, deduplicates into an existing OPEN/ACKNOWLEDGED incident,
+     * OR suppresses re-creation during the rule's post-resolution cooldown (dedupWindowSeconds).
+     * Active deduplication is backed by DB UNIQUE constraint on active_dedup_key.
      */
     @Transactional
     public IncidentUpsertResult recordTrigger(Device device,
@@ -90,7 +91,27 @@ public class IncidentService {
             log.info("Deduplicated into active incident id={} key={} triggerCount={}",
                     updated.getId(), dedupKey, updated.getTriggerCount());
             broadcastService.publishIncident(IncidentResponse.from(updated));
-            return new IncidentUpsertResult(updated, false);
+            return new IncidentUpsertResult(updated, false, false, 0L);
+        }
+
+        // Post-resolution cooldown check (dedupWindowSeconds) prevents incident flapping after resolve
+        int cooldownSeconds = rule.getDedupWindowSeconds();
+        if (cooldownSeconds > 0 && rule.getId() != null && device.getId() != null) {
+            Optional<Incident> lastResolvedOpt = incidentRepository
+                    .findTopByDeviceIdAndRuleIdAndStatusOrderByResolvedAtDesc(
+                            device.getId(), rule.getId(), IncidentStatus.RESOLVED);
+            if (lastResolvedOpt.isPresent() && lastResolvedOpt.get().getResolvedAt() != null) {
+                Incident lastResolved = lastResolvedOpt.get();
+                Instant cooldownUntil = lastResolved.getResolvedAt().plusSeconds(cooldownSeconds);
+                if (now.isBefore(cooldownUntil)) {
+                    long remaining = Math.max(1L, Duration.between(now, cooldownUntil).getSeconds());
+                    associateEventIfAbsent(lastResolved, event,
+                            associationReason + " (suppressed during " + cooldownSeconds + "s post-resolution cooldown)");
+                    log.info("Suppressed incident creation during post-resolution cooldown key={} lastResolvedId={} remaining={}s",
+                            dedupKey, lastResolved.getId(), remaining);
+                    return new IncidentUpsertResult(lastResolved, false, true, remaining);
+                }
+            }
         }
 
         Incident incident = new Incident();
@@ -120,7 +141,7 @@ public class IncidentService {
             activityLogService.record("INCIDENT", String.valueOf(saved.getId()), "INCIDENT_CREATED", "SYSTEM",
                     "[" + saved.getSeverity() + "] " + saved.getTitle() + " on " + device.getDeviceKey(), null);
             broadcastService.publishIncident(IncidentResponse.from(saved));
-            return new IncidentUpsertResult(saved, true);
+            return new IncidentUpsertResult(saved, true, false, 0L);
         } catch (DataIntegrityViolationException race) {
             // Concurrent worker created the active incident first -> deduplicate cleanly
             Incident winner = incidentRepository.findByActiveDedupKey(dedupKey)
@@ -130,7 +151,7 @@ public class IncidentService {
             Incident updated = incidentRepository.save(winner);
             associateEventIfAbsent(updated, event, associationReason + " (concurrent dedup)");
             broadcastService.publishIncident(IncidentResponse.from(updated));
-            return new IncidentUpsertResult(updated, false);
+            return new IncidentUpsertResult(updated, false, false, 0L);
         }
     }
 
@@ -340,6 +361,7 @@ public class IncidentService {
             String title = switch (r.getActionTaken()) {
                 case INCIDENT_CREATED -> "Rule Matched — Triggered Incident";
                 case INCIDENT_DEDUPLICATED -> "Repeated Match — Deduplicated Event Attached";
+                case INCIDENT_COOLDOWN_SUPPRESSED -> "Post-Resolution Cooldown — Re-creation Suppressed";
                 default -> "Rule Evaluation Recorded (" + r.getActionTaken() + ")";
             };
             entries.add(new TimelineEntryResponse(

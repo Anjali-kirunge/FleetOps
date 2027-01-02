@@ -18,6 +18,9 @@ public interface IncidentRepository extends JpaRepository<Incident, Long> {
 
     Optional<Incident> findByActiveDedupKey(String activeDedupKey);
 
+    Optional<Incident> findTopByDeviceIdAndRuleIdAndStatusOrderByResolvedAtDesc(
+            Long deviceId, Long ruleId, IncidentStatus status);
+
     long countByStatus(IncidentStatus status);
     long countByStatusIn(Collection<IncidentStatus> statuses);
     long countByStatusInAndSeverity(Collection<IncidentStatus> statuses, Severity severity);

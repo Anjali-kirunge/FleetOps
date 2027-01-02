@@ -3,6 +3,7 @@ package com.fleetops.entity;
 public enum RuleAction {
     INCIDENT_CREATED,
     INCIDENT_DEDUPLICATED,
+    INCIDENT_COOLDOWN_SUPPRESSED,
     NO_MATCH,
     RULE_DISABLED,
     SKIPPED_DEVICE_FILTER,
