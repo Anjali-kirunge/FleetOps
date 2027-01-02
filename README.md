@@ -16,6 +16,12 @@ FleetOps is a real-time device monitoring and incident management platform for d
 
 ---
 
+## 🎥 Application Demo
+
+[Watch the FleetOps Live Demo](https://www.loom.com/share/6130afa3c4d6425c97548e3188c8138c)
+
+---
+
 ## 3. Key Features
 
 - **Device Monitoring:** Register, update, search, and delete devices while tracking `ONLINE`, `OFFLINE`, and `UNKNOWN` states.
